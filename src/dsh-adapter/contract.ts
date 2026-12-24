@@ -2,7 +2,7 @@
  * Upstream compatibility contract.
  *
  * The TUI is validated against a set of upstream prerelease lines — the
- * current primary (0.3.0-rc.4) plus older lines kept in backward
+ * current primary (0.3.0-rc.5) plus older lines kept in backward
  * compatibility across the 0.3.0 prereleases, 0.2.2, 0.2.1, 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2,
  * 0.1.1 and 0.1.0 release families.
  * Every official package this adapter touches is blessed here; anything
@@ -19,11 +19,11 @@ import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.3.0-rc.4'
+export const UPSTREAM_VALIDATED_VERSION = '0.3.0-rc.5'
 
 /**
  * Node range the primary line's host CLI requires: mirrors `engines.node` of
- * `@deepseek-ai/dsh@0.3.0-rc.4`, which refuses to start outside it. Move
+ * `@deepseek-ai/dsh@0.3.0-rc.5`, which refuses to start outside it. Move
  * it with {@link UPSTREAM_VALIDATED_VERSION}.
  */
 export const UPSTREAM_VALIDATED_NODE_RANGE = '^24.22.3 || >=26.13.1'
@@ -78,7 +78,12 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
 /**
  * Explicitly supported upstream prerelease lines, oldest first.
  *
- * 0.3.0-rc.4 = primary continuous-CI line (a single backport on top of
+ * 0.3.0-rc.5 = primary continuous-CI line (a point release over rc.4:
+ * the pwsh tool accepts an omitted `description` at execution time the
+ * way bash does — the TUI's terminal card already treats description as
+ * optional — and timed-out foreground commands show status while they
+ * move to the background; none of the surfaces this adapter reads move);
+ * 0.3.0-rc.4 = previous 0.3.0 prerelease (a single backport on top of
  * rc.3: bash `description` becomes optional at execution time while the
  * model-facing schema still requires it, and the web client's terminal
  * card model handles description-less calls via recorded cwd; the TUI's
@@ -177,6 +182,7 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.3.0-rc.2',
   '0.3.0-rc.3',
   '0.3.0-rc.4',
+  '0.3.0-rc.5',
 ] as const
 
 /**
