@@ -1,5 +1,5 @@
 /**
- * rc.4 bash-description-optional regression (AITOOL-28 T10).
+ * rc.4/rc.5 bash-description-optional regression (AITOOL-28 T10).
  *
  * Two layers:
  *  1. Upstream `presentCall` shapes from the real `dsh-tool-bash` composition
@@ -79,7 +79,7 @@ if (!('packageDir' in located) || located.packageDir === undefined) {
   const bash = ctx.tools.get('bash')!
   const exec = { signal: new AbortController().signal }
 
-  if (hostVersion === '0.3.0-rc.4') {
+  if (hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5') {
     const view = bash.presentCall?.({ command: 'ls', workdir: '/tmp' })
     check('description-less one-shot bash: terminal card, command and cwd, no usable description',
       view?.card === 'terminal' && view.title === 'ls' && view.cwd === '/tmp' && view.description === undefined, view)
@@ -109,9 +109,9 @@ if (!('packageDir' in located) || located.packageDir === undefined) {
       rejected !== undefined && (rejected as { code?: string }).code === 'INVALID_ARGS'
         && String(rejected).includes('invalid description: expected a non-empty string'), String(rejected))
   }
-  if (hostVersion === '0.3.0-rc.4') {
+  if (hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5') {
     const result = await bash.execute({ command: 'printf ok' }, exec)
-    check('description-less execution is accepted (rc.4 backport)',
+    check('description-less execution is accepted (rc.4 backport, rc.5 keeps it)',
       result.kind === 'foreground' && result.exitCode === 0 && result.stdout.text === 'ok', result)
   }
   } catch (error) {
