@@ -309,56 +309,50 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 
 ## 0.3.0-rc.5
 
-0.3.0 的第五个候选版本（`dsh-v0.3.0-rc.5`），rc.4 之上的一个点版本：pwsh 工具可省略
-`description` 直接执行（与 rc.4 的 bash 回移同形，TUI 同样不消费 pwsh 工具），前台命令
-超时转后台时状态显示改进。宿主 CLI 的 `engines.node` 仍是
-`^24.22.3 || >=26.13.1`（与 rc.4 相同）。相对 rc.4 的适配面：
+0.3.0 的第五个候选版本（`dsh-v0.3.0-rc.5`，npm `next` 标签；npm `latest` 当前为
+同线已验证的 `0.3.0-rc.4`）。主验证线前移时把 rc.3、rc.4、rc.5 一并纳入
+`UPSTREAM_VALIDATED_VERSIONS` 与 peer 范围，旧线（`0.3.0-rc.2` 及更早）保留。
+rc.5 的 npm 宿主闭包与 rc.2 同为 389 个包，无增删；框架包自 rc.3 起同步到
+cordis `4.2.1`、schemastery `3.20.1`、loader/include/group `1.2.1`、timer `1.3.1`、
+cosmokit `1.10.1`，宿主 CLI 的 `engines.node` 仍是 `^24.22.3 || >=26.13.1`，
+pi-ai 仍是 `^1.9.0`。相对 rc.2 的适配面：
 
-- **宿主复刻面**：八个复刻体指纹与 rc.4 逐字节相同，仅快照 `hostVersion` 迁移到
-  rc.5；`verify:contract` 在真实 rc.5 宿主上 58 checks 全绿。
-- **patch 合成面**：`webAppComparisons` 新增 `0.3.0-rc.5` 条目（值与 rc.4 一致：TUI 只多禁
-  `tool-ralph` / `tool-subagent-list-agents`，web 只多禁 `tool-plugin-manager` /
-  `workflow-ptc`），`cordis.patch.yml` 无需改动。
-- **回归**：`scripts/verify-bash-description-optional.tsx` 的 rc.4 分支扩展到 rc.5
-  （rc.5 宿主 11 checks 全绿）；`verify-question-deadline` 不变。
-- **0.4.0-alpha.1 不在验证线**：npm `alpha` 已指向 0.4 列车的首版。纳入它会让
-  `dsh-app-boot` peer 的最高枚举版本超过主验证线（`verify:manifest-deps` 的 #1844 约束），
-  因此本次线移动不纳入；`0.4.0-alpha.1` 宿主通过官方插件管理器的精确版本豁免
-  （`dsh plugin allow-version … --accept-risk`）安装，待下一轮线移动再评估。
-
-## 0.3.0-rc.4
-
-0.3.0 的第四个候选版本（`dsh-v0.3.0-rc.4`），在 rc.3 之上只多一个官方回移
-`fix(bash): backport optional runtime descriptions`。宿主 CLI 的 `engines.node`
-仍是 `^24.22.3 || >=26.13.1`；框架包（cordis `4.2.1`、schemastery `3.20.1`、
-cosmokit `1.10.1`）相对 rc.2 的 vendor 发布只是版本号重发（源码无差异）。相对 rc.3 的
-适配面：
-
-- **bash 描述可选**：`dsh-tool-bash` 的执行 schema 不再要求 `description`
-  （模型可见的 schema 仍把它列为必填），`presentBashCall` 缺省时不再带描述字段。
-  TUI 的终端卡视图本就声明 `description?` 可选且从不读取，无生产改动；回归
-  `scripts/verify-bash-description-optional.tsx` 用真实宿主工具 pin 住两种形态
-  （rc.4 缺省描述产出无描述视图并接受执行，rc.3 schema 拒绝缺省）。
-- **宿主复刻面**：八个复刻体指纹与 rc.3 逐字节相同，仅快照 `hostVersion` 迁移到
-  rc.4；全部 15 条 `HOST_DEVIATIONS` 复核后仍成立。
-- **patch 合成面**：`webAppComparisons` 新增 `0.3.0-rc.4` 条目（与 `0.3.0-rc.3`
-  同值），`cordis.patch.yml` 无需改动。
-
-## 0.3.0-rc.3
-
-0.3.0 的第三个候选版本（`dsh-v0.3.0-rc.3`）。宿主 CLI 的 `engines.node` 仍是
-`^24.22.3 || >=26.13.1`；vendor 发布把 cordis 提到 `4.2.1`、schemastery `3.20.1`、
-cosmokit `1.10.1`（与 rc.2 相比仅 manifest 版本字段变化）。相对 rc.2 的适配面：
-
-- **问题超时/截止**：`dsh-user-questions` 新增 Host 侧 `timeoutMs` 请求联合与
-  `QuestionDeadline`（`QuestionTimeoutEvent`/`QuestionTimeoutId`），到期经
-  `AbortSignal.any` 关断 provider 并在调用方抛 `ASK_TIMED_OUT`；TUI 的共享
-  `QuestionStore` 已按 abort 关单，无需生产改动，回归
-  `scripts/verify-question-deadline.ts` pin 住到期关单、`hold()` 与领域拒绝透传。
-- **工具注册根**：`tool-registry-native` 新增可选 `Config.allow` 名单（加性，
-  TUI 不传）；`cordis-host-runner` 的 api-catalog 变化与 TUI 的 web 共存校验兼容。
-- **宿主复刻面**：八个复刻体指纹与 rc.2 相同；rc.3 的 app-cast / CUA 窗口捕获与
-  审批超时只影响桌面/Web，TUI 不消费。
+- **阻塞问答超时（rc.3）**：`AskUserQuestionRequest` 增加 `timeoutMs` 分支，
+  `AskUserQuestionRequestEvent` 改为 `wait` / `timeout.id` 二选一；
+  `UserQuestionService` 新增 `watchTimeout`（stream）与 `holdTimeout`，`ask()` 在
+  无人应答且超时后以 `ASK_TIMED_OUT` 拒绝，回合保持活动。TUI-only profile 不挂载
+  `ui-cua`，CUA 的 `resolveApprovalTimeoutMs` 在缺少 `cuaInputPreference` 时返回
+  `undefined`，因此 TUI 的问卷桥接不会收到带超时的阻塞请求；若混合 profile 收到
+  `timeout` 字段，TUI 的 `questions-answerer` 监听按结构兼容该事件，忽略倒计时，
+  宿主到期时 `request.signal` 中止会按既有路径关闭面板，`ASK_TIMED_OUT` 由宿主
+  原样交回调用方。`src/dsh-adapter/questions-answerer.ts` 无需改动。
+- **CUA 首次使用与审批超时（rc.3）**：`dsh-cua` 默认 `enabled: true`、`offerSkill: true`，
+  新增首次使用提示与 `approvalTimeoutMs`（默认 30s，仅 Web/Desktop 的 `ui-cua`
+  客户端显示倒计时并可 `holdTimeout`），以及 app-cast/cua-animations 的指针叠加层。
+  这些都属于 Web/Desktop bundle，TUI 不挂载、不加载其客户端包，也不在 blessed 清单中。
+- **Bash/Pwsh 的 `description` 可选（rc.4 / rc.5）**：模型 schema 仍把
+  `description` 列为必填，但工具执行与回放接受省略（rc.4 改 bash、rc.5 改 pwsh），
+  `presentCall` 在缺失时不带 `description`/`content`。TUI 通过上游 `presentCall`
+  视图渲染终端卡，卡片协议本身 `description?` 可选，无需新增分支；Web 终端卡模型
+  同步调整，不受 TUI 加载。
+- **工作目录上下文与原生工具根过滤（rc.3）**：`dsh-working-directory-context` 新增
+  `Config.required`（默认 true），`dsh-tool-registry-native` 新增 `Config.allow`
+  名单；只有官方 `chat` preset 补了 `optional-working-directory-context` 与
+  `tool-registry-native { allow: [web_search, web_fetch] }` 两行。TUI 注册的
+  `standard`/`ptc`/`minimal`/`cordis` 与自带的 `liangshen` 均未引用 `chat`
+  preset，也不重挂这两行，因此 preset 组合不变。
+- **其余**：`dsh-user-questions` 的协议与 Remote 目录、`dsh-tool-bash`/`dsh-tool-pwsh`、
+  `dsh-tool-registry-native`、`dsh-working-directory-context` 有实现改动
+  （`dsh-working-directory` 仅更新 JSDoc 注释）；`dsh-cordis-host-runner` 的 API
+  目录同步新服务/新方法；
+  `dsh-client-ui-approval`、`dsh-client-ui-user-questions`、`dsh-client-ui-tool`、
+  `dsh-cua*`、`dsh-app-cast`、`dsh-timeline`、`dsh-api-remotes` 等属于 Web/Desktop
+  客户端或未被 TUI 加载。
+- **快照与宿主复刻面**：`dsh` 只改了文档，`dsh-app-boot`、`dsh-home-paths`、
+  `dsh-cmdline`、`dsh-http-proxy`、`dsh-launch-environment` 的发布 lib 与 rc.2
+  逐字节相同；宿主复刻指纹不变，只重写 `host-replica.snapshot.json` 的
+  `hostVersion`。`dsh-web-app` 与 `dsh-base` 的 `cordis.patch.yml` 未变，
+  patch surface 对比结果相同，仅按主验证线追加 `0.3.0-rc.5` 键。
 
 ## 0.3.0-rc.2
 

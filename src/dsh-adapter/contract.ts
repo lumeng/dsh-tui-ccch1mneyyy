@@ -78,25 +78,22 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
 /**
  * Explicitly supported upstream prerelease lines, oldest first.
  *
- * 0.3.0-rc.5 = primary continuous-CI line (a point release over rc.4:
- * the pwsh tool accepts an omitted `description` at execution time the
- * way bash does — the TUI's terminal card already treats description as
- * optional — and timed-out foreground commands show status while they
- * move to the background; none of the surfaces this adapter reads move);
- * 0.3.0-rc.4 = previous 0.3.0 prerelease (a single backport on top of
- * rc.3: bash `description` becomes optional at execution time while the
- * model-facing schema still requires it, and the web client's terminal
- * card model handles description-less calls via recorded cwd; the TUI's
- * own terminal card already treats description as optional, so no
- * adapter change beyond the line);
- * 0.3.0-rc.3 = previous 0.3.0 prerelease (user-questions gains the
- * Host-side `timeoutMs` request union and the `QuestionDeadline`
- * mechanism (`QuestionTimeoutEvent`/`QuestionTimeoutId`), whose expiry
- * rides the provider's abort signal, so the TUI's answerer seam needs
- * no change; `tool-registry-native` adds an optional `Config.allow`;
- * `cordis-host-runner`'s api-catalog changes; the vendor release moves
- * to cordis 4.2.1, schemastery 3.20.1, cosmokit 1.10.1);
- * 0.3.0-rc.2 = previous 0.3.0 prerelease (the second 0.3.0 release
+ * 0.3.0-rc.5 = primary continuous-CI line (the fifth 0.3.0 release
+ * candidate: pwsh accepts an omitted `description` for execution and replay
+ * while the model schema still requires it, and the Web terminal card keeps
+ * a shell result moved to a background job generic instead of reporting it
+ * as done; no adapter-facing seam moves);
+ * 0.3.0-rc.4 = previous 0.3.0 prerelease (the fourth release candidate:
+ * bash accepts an omitted `description` for execution and replay while the
+ * model schema still requires it, and the Web terminal card renders the
+ * omission; no adapter-facing seam moves);
+ * 0.3.0-rc.3 = previous 0.3.0 prerelease (the third release candidate:
+ * the blocking-question deadline protocol, CUA first-use/approval timeout
+ * and pointer overlays, optional working-directory context and native
+ * tool-root `allow` filtering land, the shipped chat presets add those two
+ * rows, and the framework packages move to their 4.2.1/3.20.1/1.2.1/1.3.1
+ * /1.10.1 patch releases; no adapter-facing seam moves);
+ * 0.3.0-rc.2 = earlier 0.3.0 release candidate (the second 0.3.0 release
  * candidate: Computer use moves from the retired `dsh-cua-bundle` into the
  * built-in `ui-cua` profile setting and `app-boot` migrates selected profiles
  * at load; `agent-loop` ignores the deprecated `agents` config, warning only

@@ -16,7 +16,7 @@
 
 ## 前置条件
 
-- 主验证线 DSH `0.3.0-rc.5`（npm `latest` 指向 `0.3.0-rc.4`、`next` 指向 `0.3.0-rc.5`，均在验证线内）需要 Node.js `^24.22.3 || >=26.13.1`；仍受支持的 `0.2.2` 线需要 Node.js `>=24.9.0`，`/update` 不会把引擎升到当前 Node 跑不了的版本。CI 使用 Node 24；TUI 包自身保留 `^22.19 || >=24`，用于更早的受支持宿主。
+- 主验证线 DSH `0.3.0-rc.5`（npm `next` 标签；`latest` 当前为同线已验证的 `0.3.0-rc.4`）需要 Node.js `^24.22.3 || >=26.13.1`；仍受支持的 `0.2.2` 线需要 Node.js `>=24.9.0`，`/update` 不会把引擎升到当前 Node 跑不了的版本。CI 使用 Node 24；TUI 包自身保留 `^22.19 || >=24`，用于更早的受支持宿主。
 - 官方 DeepSeek Harness CLI：`@deepseek-ai/dsh`。
 - `pnpm` **10 或更高**（CI 使用 11）。`dsh plugin` 把 profile 内的包安装
   交给 pnpm；pnpm 9 的传递依赖提升行为不同，会让 `dsh-working-activity`

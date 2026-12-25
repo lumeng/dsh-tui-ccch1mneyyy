@@ -16,7 +16,7 @@ The prerequisites below apply to command-line installation. The EXE includes its
 
 ## Prerequisites
 
-- The primary validated DSH `0.3.0-rc.5` (npm `latest` points at `0.3.0-rc.4`, `next` at `0.3.0-rc.5`; both in the validated line) needs Node.js `^24.22.3 || >=26.13.1`; the still-supported `0.2.2` line needs Node.js `>=24.9.0`, and `/update` never moves the engine to a release the current Node cannot run. CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
+- The primary validated DSH `0.3.0-rc.5` (npm `next` tag; npm `latest` is the same-line validated `0.3.0-rc.4`) needs Node.js `^24.22.3 || >=26.13.1`; the still-supported `0.2.2` line needs Node.js `>=24.9.0`, and `/update` never moves the engine to a release the current Node cannot run. CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
 - The official DeepSeek Harness CLI: `@deepseek-ai/dsh`.
 - `pnpm` **10 or newer** (CI uses 11). `dsh plugin` delegates profile
   installation to pnpm; pnpm 9 hoists transitive dependencies differently,
