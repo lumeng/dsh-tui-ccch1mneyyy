@@ -24,12 +24,12 @@ import { homeDir } from '../utils/paths.js'
 import { displayWorkingDirectory } from '../sessions/format.js'
 import { sessionWorkingDirectory } from '../channel/working-directory.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
-import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-view.js'
+import type { LlmModelInfo, LlmProviderInfo, SubagentTokenRequestScope } from '../adapter/ports/channel-view.js'
 import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { isAcpKernelEntry, normalizeAcpBackendTarget, resolveBackendCommandLine, slashTokenAtCaret, WORKING_GATE_NOTICES } from '../commands.js'
-import { presetDeprecationMessage, takePresetDeprecationNotices } from '../preset-deprecation.js'
+import { presetRemovedMessage, takePresetFallbackNotices } from '../preset-migration.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
 import type { QuestionStore } from '../channel/questions.js'
@@ -131,6 +131,7 @@ import { getBtwContextBudget, getBtwContextTurns } from '../tuiDisplayPrefs.js'
 import { isValidSessionColor, SESSION_COLOR_NAMES } from '../terminal-utils/sessionColors.js'
 import { openExternal, openFile, revealInFileManager } from '../utils/openExternal.js'
 import { resolveTargetPath } from '../utils/fileTarget.js'
+import { addWorkspaceDirectory, removeWorkspaceDirectory, showWorkspaceDirectories } from './chat/workspaceFolderCommands.js'
 import { classifyOpenTarget } from '../utils/urlGuard.js'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -2122,6 +2123,14 @@ export function Chat({
   /** Esc 的返回路由：面板来源回面板（路由经模块记忆保真），整屏来源回整屏。 */
   const exitAgentView = React.useCallback((source: AgentViewSource): void => {
     setAgentView(null)
+    // 场景帧高与聊天不同时，增量重绘会在退出的那一帧留下旧字符：整屏重绘。
+    // 这里只清可见屏（forceRedraw），不动终端原生 scrollback——退出视图不是
+    // `/new` 那种销毁历史的边界，用户上翻看过的内容必须留着。
+    setTimeout(() => {
+      const ink = instances.get(process.stdout) ?? instances.values().next().value
+      handle?.scrollToBottom()
+      ink?.forceRedraw()
+    }, 0)
     const sidePanel = sidePanelRef.current
     const panelReturn = (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('agents'))
     if (source.kind === 'agents-dashboard') {
@@ -2133,7 +2142,7 @@ export function Chat({
       if (source.panel === true && panelReturn) sidePanel.openPanel('agents', { focus: true })
       else setSubagentDetailId(source.agentId)
     }
-  }, [])
+  }, [handle])
   /**
    * Hidden `/deepseek` easter egg: each invocation bumps this key so the
    * logo header remounts and replays the whale spout + text shimmer.
@@ -2179,7 +2188,7 @@ export function Chat({
   React.useEffect(() => {
     if (!launchpadCoverScreenUp) launchpadCoverRef.current = false
   }, [launchpadCoverScreenUp])
-  // Deprecated presets announce themselves once per process. `composePreset`
+  // Removed presets announce their fallback once per process. `composePreset`
   // records the hit once `presets.mount` succeeds (startup, resume, /new,
   // fork, rewind, /bg and detached background dispatch all funnel through it);
   // draining here keeps the message out of stderr (invisible once the TUI owns
@@ -2189,18 +2198,18 @@ export function Chat({
   const heldBootScreenPending =
     heldBootScreensRef.current !== undefined
     && (heldBootScreensRef.current.onboarding || heldBootScreensRef.current.home)
-  const deprecationToastVisible =
+  const migrationToastVisible =
     !onboardingOpen
     && !heldBootScreenPending
     && channel.pluginScene === undefined
     && !(launchpadCoverScreenUp && launchpadGate())
   React.useEffect(() => {
-    if (!deprecationToastVisible) return
-    for (const hit of takePresetDeprecationNotices()) {
-      const message = presetDeprecationMessage(hit.id, hit.resolved)
+    if (!migrationToastVisible) return
+    for (const hit of takePresetFallbackNotices()) {
+      const message = presetRemovedMessage(hit.id, hit.resolved)
       if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
     }
-  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, deprecationToastVisible])
+  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, migrationToastVisible])
   /**
    * 从落地页出发的交互要开整屏前先授权（配合 `launchpadGate`）：调用点只在
    * 落地页自己的回调里（onAction / onSubmit / onCommandPick / onEscape）。
@@ -3001,13 +3010,16 @@ export function Chat({
    *  live. */
   const workspaceMenuOptions: ReadonlyArray<{ id: string; label: string; description: string }> = [
     { id: 'resume', label: 'resume', description: t('workspace-menu-resume-desc') },
+    { id: 'dirs', label: 'dirs', description: t('workspace-menu-dirs-desc') },
+    { id: 'add-dir', label: 'add-dir', description: t('workspace-menu-add-dir-desc') },
+    { id: 'remove-dir', label: 'remove-dir', description: t('workspace-menu-remove-dir-desc') },
     { id: 'rename', label: 'rename', description: t('workspace-menu-rename-desc') },
     { id: 'open', label: 'open', description: t('workspace-menu-open-desc') },
     // Optional call: verify/repro scripts and embedders stub the channel
     // without the workspace-commands API — render must not throw for them
     // (a thrown render unmounts the whole Ink root).
     ...(channel.workspaceCommands?.() ?? [])
-      .filter(command => !['resume', 'rename', 'open'].includes(command.name.toLowerCase()))
+      .filter(command => !['resume', 'dirs', 'add-dir', 'remove-dir', 'rename', 'open'].includes(command.name.toLowerCase()))
       .map(command => ({ id: command.name, label: command.name, description: command.description })),
   ]
 
@@ -3059,6 +3071,12 @@ export function Chat({
     if (option === undefined) return
     if (option.id === 'resume') {
       openWorkspaceResume()
+    } else if (option.id === 'dirs') {
+      void showWorkspaceDirectories(channel)
+    } else if (option.id === 'add-dir') {
+      channel.notify(t('workspace-dirs-add-usage'))
+    } else if (option.id === 'remove-dir') {
+      channel.notify(t('workspace-dirs-remove-usage'))
     } else if (option.id === 'rename') {
       channel.notify(t('workspace-rename-usage'))
     } else if (option.id === 'open') {
@@ -3503,10 +3521,8 @@ export function Chat({
         const parts = rawInput.trim().split(/\s+/).filter(Boolean)
         if (parts[0] === 'status') {
           setHelpOpen(false)
-          const deprecationNotice = presetDeprecationMessage(channel.agentPreset)
           channel.pushLocal('/preset', [
             t('preset-current', { name: channel.agentPreset ?? t('preset-roster-missing') }),
-            ...(deprecationNotice === undefined ? [] : [deprecationNotice]),
             t('preset-switch-hint'),
             t('preset-persist-hint'),
             t('preset-lock-hint'),
@@ -3983,6 +3999,12 @@ export function Chat({
           dispatchOverlay({ type: 'open', overlay: { kind: 'workspace-menu', index: 0 } })
         } else if (subcommand === 'resume') {
           openWorkspaceResume()
+        } else if (subcommand === 'dirs') {
+          void showWorkspaceDirectories(channel)
+        } else if (subcommand === 'add-dir') {
+          void addWorkspaceDirectory(channel, input)
+        } else if (subcommand === 'remove-dir') {
+          void removeWorkspaceDirectory(channel, input)
         } else if (subcommand === 'rename') {
           if (input.length === 0) channel.notify(t('workspace-rename-usage'))
           else void channel.renameWorkspace(input)
@@ -7299,6 +7321,7 @@ export function Chat({
         messages={viewMessages}
         {...(messageControl === undefined ? {} : { compose: { control: messageControl, target: viewTarget } })}
         roster={channel.subagents}
+        onRequestTokens={(id) => channel.subagentControl?.requestTokens?.(id, 'cumulative')}
         // Switching to a sibling or the parent swaps the viewed agent in
         // place; Esc still returns to the original entry point.
         onSwitchAgent={switchViewedAgent}
@@ -7326,6 +7349,7 @@ export function Chat({
         onFailureRead={agent => subagentFailureRead.acknowledge(failureScope, agent)}
         onInterrupt={(id) => channel.subagentControl?.interrupt(id)}
         {...(channel.subagentControl?.history === undefined ? {} : { loadTranscript: channel.subagentControl.history })}
+        onRequestTokens={(id: string, scope?: SubagentTokenRequestScope) => channel.subagentControl?.requestTokens?.(id, scope)}
         onOpenView={() => openAgentView(subagent.agentId, { kind: 'agent-detail', agentId: subagent.agentId })}
         messages={detailMessages}
         {...(detailControl === undefined ? {} : { compose: { control: detailControl, target: detailTarget } })}
@@ -7390,6 +7414,7 @@ export function Chat({
           setSubagentDetailId(id)
         }}
         onOpenView={(id) => openAgentView(id, { kind: 'agents-dashboard' })}
+        onRequestTokens={(id) => channel.subagentControl?.requestTokens?.(id, 'cumulative')}
         messages={channel.subagentControl?.message?.messages()}
         onClose={() => setSubagentDashboardOpen(false)}
       />

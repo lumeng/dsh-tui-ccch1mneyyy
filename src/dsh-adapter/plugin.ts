@@ -66,9 +66,9 @@ import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateMode
 import type { ModelRoute } from '../modelRoute.js'
 import { migratePresetPref, presetOverrideFromEnv, readPresetPref } from '../presetPrefs.js'
 import { readEffortPref } from '../effortPrefs.js'
-import { composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
+import { ChatPresetUnavailableError, composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
 import { createFreshAgent, isUnstoredFreshSession } from './fresh-agent.js'
-import { ensurePackagedPresets } from './packaged-presets.js'
+import { ensurePackagedPresets, retireRemovedPackagedPresets } from './packaged-presets.js'
 import { registerBundledPresets } from './bundled-presets.js'
 import { ensureLegacySessionEventTypes, snapshotLiveSessionEvents } from './compat/index.js'
 import { clearResumeTarget, resumeTargetFromArgv, stripResumeArgs, writeResumeTarget } from '../sessionHistory.js'
@@ -80,7 +80,8 @@ import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit 
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { WORKING_GATE_NOTICES } from '../commands.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
 import {
@@ -106,12 +107,18 @@ import { createTeamRosterStore } from './team-roster.js'
 import { createTimelineStore } from './timeline.js'
 import { createExecutionHostStore } from './execution-host.js'
 import { createTeamCommandEntry, filterTeamReplacedTools } from './team-mode.js'
+import { toolOffered } from './tool-scope.js'
 import { getHostToastStore, type TuiToastRuntime } from './toast.js'
 import { getHostShortcuts, type TuiShortcutRuntime } from './shortcuts.js'
 import { getHostMentions, type TuiMentionRuntime } from './mention-providers.js'
 import { getHostThemes, type TuiThemeHost, type TuiThemeRuntime } from './themes.js'
 import type { DshAuthService } from './oauth/service.js'
-import { attachSessionToWorkspace } from './workspace.js'
+import {
+  attachLaunchWorkspaceSession,
+  parseWorkspaceExtraDirectories,
+  validateWorkspaceExtraDirectories,
+  WORKSPACE_EXTRA_DIRECTORIES_ENV,
+} from './workspace.js'
 import { createLocalWorkspaceRuntime, getHostWorkspaceRuntime } from './workspaces.js'
 import { trackHostSettingsSection, type TuiSettingsField, type TuiSettingsFieldWrite, type TuiSettingsSection } from './settings-sections.js'
 import { compositionRoot, outsideActivation, withHostRootCapability } from './host-access.js'
@@ -1177,6 +1184,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     profile: resolveDshProfileName() ?? runtimeOptions.profile ?? 'dsh-tui',
     keys: EDITABLE_CONFIG_KEYS as readonly string[],
     delegate: () => ctx.get('settings') as DelegateSettings | undefined,
+    // Explicit `Config.recap` (cordis.yml / --config) is a deployment-config
+    // fallback; saved file/profile values still win field-by-field.
+    ...(config.recap === undefined ? {} : { fallback: { recap: config.recap } }),
   })
 
   // The in-process DSH kernel's screen mounts before DSH has composed: what
@@ -1188,6 +1198,15 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // Modern hosts own a declarative registry; old hosts discover directories.
   // A modern bundle failure must not silently fall back to obsolete files.
   const installPresets = async (presetCtx: Context): Promise<void> => {
+    try {
+      for (const result of retireRemovedPackagedPresets()) {
+        if (result.status === 'retired') {
+          presetCtx.logger.info(`dsh-tui: moved retired packaged preset "${result.id}" to ${result.path}`)
+        }
+      }
+    } catch (error) {
+      presetCtx.logger.warn(`dsh-tui: unable to retire removed packaged presets (${error instanceof Error ? error.message : String(error)})`)
+    }
     const priorityId = presetOverrideFromEnv() ?? readPresetPref() ?? startupRowPreset ?? config.preset
     if (!await registerBundledPresets(presetCtx, { priorityId, deferRest: true })) try {
       for (const result of ensurePackagedPresets()) {
@@ -1340,9 +1359,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     const userQuestions = dshCtx.get('userQuestions') ?? new UserQuestionService(dshCtx)
     dshCtx.plugin(toolAskUser)
     // The host-level tool mount above is intentional for the TUI and for user
-    // presets, but the official Minimal preset is a single-tool trajectory (one
-    // persistent shell: bash on POSIX, pwsh on Windows). Filter only that preset
-    // (plus create_worktree for liangshen, presets.ts) at the final assembly
+    // presets, but the official Minimal preset excludes questionnaires.
+    // Filter that preset's host-layer additions
+    // (and its create_worktree carve-out, presets.ts) at the final assembly
     // boundary. Reading the session on every assembly also
     // makes blank-session /preset switches and resumed sessions behave correctly.
     // Agent Teams is decided at the same boundary: presets keep their legacy
@@ -1355,7 +1374,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     dshCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembled = await next()
       const presetId = context.agent === undefined ? undefined : runningPresetOf(context.agent.session)
-      return filterMinimalPresetTools(filterTeamReplacedTools(assembled), presetId)
+      // Chat's native allowlist hides session search, while a host-mounted
+      // bundle still contributes its guidance. Honor custom roots that allow it.
+      const hideSessionSearch = presetId === 'chat' && !toolOffered(dshCtx.get('tools'), 'session_search', context.agent)
+      return filterMinimalPresetTools(filterTeamReplacedTools(assembled), presetId, hideSessionSearch)
     })
     // `/debug-prompt` snapshots the final provider-neutral request at the
     // llm/stream boundary, after every prompt and tool contributor has run.
@@ -1429,6 +1451,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // see the repository, not an arbitrary launch subdirectory. Resolved ONCE
   // here — the agent meta and the channel must agree.
   const requestedWorkspace = config.workspace ?? process.env.DSH_TUI_WORKSPACE_TARGET
+  // `dsh-tui path1 path2 ...`: extra folders extend the workspace at `path1`.
+  // Read once and remove from the environment so `/restart` and child
+  // processes cannot re-apply the launch list over folders edited later.
+  const extraWorkspacesRaw = process.env[WORKSPACE_EXTRA_DIRECTORIES_ENV]
+  delete process.env[WORKSPACE_EXTRA_DIRECTORIES_ENV]
   // Degraded boot (issue #183): a stale bundle patch without the
   // dsh-tui-workspaces row leaves the service unmounted; resolve startup
   // targets through the local-only runtime (provider URIs then fail loud
@@ -1560,6 +1587,33 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     memory: isRegisteredBackend(rememberedBackend) ? rememberedBackend : undefined,
   }))
   const rawBackendGiven = rawBackend === undefined ? '' : rawBackend.trim()
+  // Additional workspace folders only apply to DSH 0.4.0+ workspace
+  // environments. Validate explicit launch folders once the kernel is known:
+  // a bad path fails the DSH boot loudly, while non-DSH backends keep their
+  // main folder and report the ignored folders without blocking.
+  const parsedExtraWorkspaces = parseWorkspaceExtraDirectories(extraWorkspacesRaw)
+  let launchExtraWorkspaces: readonly string[] | undefined
+  // Mutable holder: the notice may be produced during startup or later by the
+  // in-process DSH row's attach, and flushed once the channel can show it.
+  const workspaceExtrasNotice: { text?: string } = {}
+  if (extraWorkspacesRaw !== undefined && extraWorkspacesRaw.trim() !== '') {
+    const extraLabel = parsedExtraWorkspaces.values.length > 0
+      ? parsedExtraWorkspaces.values.join(', ')
+      : extraWorkspacesRaw
+    if (backendChoice !== 'dsh') {
+      workspaceExtrasNotice.text = t('workspace-extras-ignored', { dirs: extraLabel })
+      ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text} (backend ${backendLabel(backendChoice)})`)
+    } else if (parsedExtraWorkspaces.error !== undefined) {
+      throw new Error(t('workspace-extras-invalid-env', { err: parsedExtraWorkspaces.error }))
+    } else if (parsedExtraWorkspaces.values.length > 0) {
+      if (requestedWorkspace === undefined) {
+        workspaceExtrasNotice.text = t('workspace-extras-no-main', { dirs: extraLabel })
+        ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
+      } else {
+        launchExtraWorkspaces = validateWorkspaceExtraDirectories(parsedExtraWorkspaces.values)
+      }
+    }
+  }
   // The launcher marks a *derived* resume target with the backend it read it from
   // (RESUME_BACKEND_ENV); a target the user placed carries no mark. Read and
   // deleted right away, like the kernel handoff above, so no child inherits it.
@@ -1763,47 +1817,77 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     )
   let agent: Agent | undefined = resolved.agent
   const { handle, agentPreset, route: createdRoute } = resolved
+  // One-shot launch folders: only this boot's startup session consumes them.
+  // A `/new` after a failed startup open (and later in-process `/new` or
+  // resumes) never replays them.
+  let pendingLaunchExtras = launchExtraWorkspaces
   // Workspace ownership is a DSH session-store fact (skipped off DSH).
   // `ctx` here is the context that owns the session: this plugin's, or the
   // dsh-tui row's for the in-process DSH kernel (`attachDsh`).
-  const attachWorkspaceOwnership = async (ctx: Context, agent: Agent): Promise<void> => {
-    try {
-      // Opening a persisted TUI session is an explicit ownership action too.
-      // Older TUI versions only wrote the Session log, so attaching on every
-      // startup repairs those durable-but-ungrouped sessions idempotently.
-      //
-      // This is ALSO how a workspace enters the rail: `resolveByPath(cwd) ??
-      // create(cwd)` mints the durable record for the directory this terminal
-      // was launched in, so the session screen lists every directory a TUI has
-      // ever started in. The ledger is DSH's own workspace store, so the Web UI
-      // reads the same records. There is deliberately no rail-side "add a
-      // workspace" control any more: a terminal's launch directory is the whole
-      // registration story.
-      //
-      // A RESUMED session is accounted where its OWN header cwd lives, never
-      // where this terminal was launched. The launch directory can be an
-      // ANCESTOR of the resumed session's: launching in `~/projects` and
-      // resuming a session recorded in `~/projects/app` accounts the same
-      // session in both workspaces, and the next boot dies inside
-      // `validateStoredState` ("session ... is accounted by both workspace
-      // ..."), which leaves `workspaceRegistry` unactivated and the whole TUI
-      // pending forever. Ownership must therefore agree with the `cwd:` handed
-      // to `createChannel` below, which already prefers the persisted header.
-      // Fresh sessions record `meta.cwd` at creation, so the launch directory
-      // still registers through them.
-      const ownershipCwd = agent.session.header.cwd ?? meta.cwd
-      const attached = await attachSessionToWorkspace(ctx, ownershipCwd, agent.session.id)
-      if (!attached) {
-        ctx.logger.warn(
-          `dsh-tui: session "${agent.session.id}" has no workspace ownership because workspaceRegistry is not mounted`,
-        )
+  const attachWorkspaceOwnership = async (
+    ctx: Context,
+    agent: Agent,
+    launchDirectory: string | null = meta.cwd,
+  ): Promise<void> => {
+    const launchExtras = pendingLaunchExtras
+    pendingLaunchExtras = undefined
+    // Opening a persisted TUI session is an explicit ownership action too.
+    // Older TUI versions only wrote the Session log, so attaching on every
+    // startup repairs those durable-but-ungrouped sessions idempotently.
+    //
+    // This is ALSO how a workspace enters the rail: `resolveByPath(cwd) ??
+    // create(cwd)` mints the durable record for the directory this terminal
+    // was launched in, so the session screen lists every directory a TUI has
+    // ever started in. The ledger is DSH's own workspace store, so the Web UI
+    // reads the same records. There is deliberately no rail-side "add a
+    // workspace" control any more: a terminal's launch directory is the whole
+    // registration story.
+    //
+    // A RESUMED session is accounted where its OWN header cwd lives, never
+    // where this terminal was launched. The launch directory can be an
+    // ANCESTOR of the resumed session's: launching in `~/projects` and
+    // resuming a session recorded in `~/projects/app` accounts the same
+    // session in both workspaces, and the next boot dies inside
+    // `validateStoredState` ("session ... is accounted by both workspace
+    // ..."), which leaves `workspaceRegistry` unactivated and the whole TUI
+    // pending forever. Ownership must therefore agree with the `cwd:` handed
+    // to `createChannel` below, which already prefers the persisted header.
+    // Fresh sessions record the startup directory at creation, so the launch
+    // directory still registers through them.
+    //
+    // Folder sync is isolated from attachment: a rejected setResources must
+    // not skip account ownership, and it must be a visible warning rather than
+    // only a debug log. The resolved startup directory (not the initial
+    // shell/cwd guess) is the workspace being synced.
+    const outcome = await attachLaunchWorkspaceSession(ctx, {
+      sessionId: agent.session.id,
+      headerCwd: agent.session.header.cwd,
+      fallbackCwd: meta.cwd,
+      launchDirectory,
+      ...(launchExtras === undefined ? {} : { launchExtras }),
+    })
+    if (launchExtras !== undefined && launchDirectory !== null) {
+      if (outcome.synced === 'unsupported') {
+        workspaceExtrasNotice.text ??= t('workspace-extras-ignored', { dirs: launchExtras.join(', ') })
+        ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
+      } else if (outcome.synced === 'failed') {
+        workspaceExtrasNotice.text ??= t('workspace-extras-sync-failed', {
+          dirs: launchExtras.join(', '),
+          err: outcome.syncError ?? '',
+        })
+        ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
       }
-    } catch (error) {
+    }
+    if (outcome.attachError !== undefined) {
       // The Session is already published and durable, matching Web's partial
       // failure contract. Keep the TUI usable but make the missing ownership
       // loud instead of silently leaving the conversation Ungrouped.
       ctx.logger.warn(
-        `dsh-tui: session "${agent.session.id}" workspace attachment failed: ${error instanceof Error ? error.message : String(error)}`,
+        `dsh-tui: session "${agent.session.id}" workspace attachment failed: ${outcome.attachError}`,
+      )
+    } else if (!outcome.attached) {
+      ctx.logger.warn(
+        `dsh-tui: session "${agent.session.id}" has no workspace ownership because workspaceRegistry is not mounted`,
       )
     }
   }
@@ -2078,6 +2162,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // The remembered-kernel fallback notice (set during backend startup above)
   // lands once the channel can actually show it.
   if (backendFallbackNotice !== undefined) notifyChannel(backendFallbackNotice, { color: 'warning' })
+  // Extra folders ignored by a non-DSH backend, an old host, or without a
+  // main target: say so once the channel can show a notice, never block boot.
+  if (workspaceExtrasNotice.text !== undefined) {
+    notifyChannel(workspaceExtrasNotice.text, { color: 'warning', timeoutMs: 10000 })
+    delete workspaceExtrasNotice.text
+  }
   // The entry could not use the installed dsh and fell back (this process,
   // or the `dsh --profile` it handed the launch to): say why, once.
   const hostNotice = process.env[HOST_NOTICE_ENV]
@@ -2310,6 +2400,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         shortcuts: Schema.object(
           Object.fromEntries(SHORTCUT_ACTIONS.map(action => [action.id, Schema.string().required(false)])),
         ).required(false),
+        // Session recap model preference; no defaults so unset stays
+        // distinguishable from explicit overrides. Read live from the
+        // settings service by recapRecent.
+        recap: Schema.object({
+          model: Schema.string(),
+          reasoningEffort: Schema.string(),
+        }),
       }),
       () => {
         const current = configValues<Config>(runtimeConfig)
@@ -2373,6 +2470,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       btw?: {
         contextTurns?: number
         contextBudget?: number
+      }
+      /** Session recap model preference (settings `recap.*`): optional route
+       *  and effort read live by recapRecent; unset follows the shared
+       *  auxiliary model (DSH 0.4+) or the primary model. */
+      recap?: {
+        model?: string
+        reasoningEffort?: string
       }
       shortcuts?: Partial<Record<ShortcutActionId, string>>
     }
@@ -3155,6 +3259,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let instance: Awaited<ReturnType<typeof render>> | undefined
   let exited = false
   let updateRequested = false
+  let updateChecking = false
   /** The preflight plan for /update (TUI + engine + launcher, #1844). */
   let updatePlan: UpdatePlan | undefined
   // `/restart` flag: same exit funnel as `/update` minus the pnpm step —
@@ -3622,12 +3727,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // `/update` to act on; source checkouts and `--config` overlays get the
     // unavailable notice instead.
     onUpdate: profile === undefined ? undefined : () => {
-      if (exited || updateRequested) return
+      if (exited || updateRequested || updateChecking) return
+      updateChecking = true
       // Resolve the WHOLE set before tearing the TUI down (#1844): the TUI
       // target, the engine version its peer range validates, and whether the
       // global launcher lags. An already-current TUI does NOT end the check —
       // the engine and launcher layers may still have work to do.
-      void resolveUpdatePlan().then((plan) => {
+      void resolveUpdatePlan().then(async (plan) => {
         if (exited || updateRequested) return
         const state = updatePlanState(plan)
         if (state === 'blocked') {
@@ -3687,6 +3793,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
             notifyChannel(t('update-mirror-lag', { latest: plan.tui.latest, authoritative: plan.tui.authoritative }))
           }
         }
+        if (!await confirmUpdateStorageMigration(plan, questionStore)) return
+        if (exited || updateRequested) return
+        if (channel.working) {
+          notifyChannel(t(WORKING_GATE_NOTICES.update), { color: 'warning' })
+          return
+        }
         updatePlan = plan
         if (isStandaloneRuntime()) {
           notifyChannel(t('update-standalone-starting'))
@@ -3696,7 +3808,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         }
         updateRequested = true
         handleExit()
-      })
+      }).finally(() => { updateChecking = false })
     },
   })
   // Freeze the fullscreen decision only NOW, right before the tree mounts:
@@ -3950,9 +4062,16 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         const openOnRow = (sessionId: string | undefined, openMeta: { cwd: string }) =>
           resolveAgent(dshCtx, sessionId, rowRoute, rowStartupRoute, rowDeploymentRoute, openMeta, rowConfig.preset)
         /** The opened agent is this screen's from now on; returns its route. */
-        const takeOpened = async (opened: Awaited<ReturnType<typeof openOnRow>>): Promise<NonNullable<typeof rowFacts.route>> => {
+        const takeOpened = async (
+          opened: Awaited<ReturnType<typeof openOnRow>>,
+          launchDirectory: string | null = null,
+        ): Promise<NonNullable<typeof rowFacts.route>> => {
           agent = opened.agent
-          await attachWorkspaceOwnership(dshCtx, opened.agent)
+          await attachWorkspaceOwnership(dshCtx, opened.agent, launchDirectory)
+          if (workspaceExtrasNotice.text !== undefined) {
+            notifyChannel(workspaceExtrasNotice.text, { color: 'warning', timeoutMs: 10000 })
+            delete workspaceExtrasNotice.text
+          }
           rowFacts.route = opened.route ?? rowStartupRoute
           return rowFacts.route
         }
@@ -3989,7 +4108,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           await session.dispose().catch(() => undefined)
           return
         }
-        const route = await takeOpened(opened)
+        const route = await takeOpened(opened, startupMeta.cwd)
         loadedAttachDsh ??= (await extensionsPreload).attachDshExtensions
         settleDshStartup?.resolve({
           session,
@@ -4247,7 +4366,7 @@ async function resolveAgent(
       // `agent-preset/selected` wins over the creation header), never the
       // caller's current preference. Read preset and route in a single log pass.
       const { preset: persisted, route: recorded } = await resolvePersistedSessionMetadata(ctx, resumeId)
-      const composed = await composePreset(ctx, persisted)
+      const composed = await composePreset(ctx, persisted, 'recorded')
       const resumeOptions = {
         provider: recorded?.provider ?? resumeRoute?.provider,
         model: recorded?.model ?? resumeRoute?.model,
@@ -4277,6 +4396,10 @@ async function resolveAgent(
       // terminal). Fail the boot loudly instead; the loader surfaces this to
       // stderr. The in-session /resume picker has its own error path.
       const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof ChatPresetUnavailableError) {
+        // Startup shows one truncated reason followed by the /new hint.
+        throw new Error(`${reason} (${requestedSessionId})`, { cause: error })
+      }
       // The preset's setup also runs inside `agents.resume`, so the same disabled
       // Host row fails here; name it instead of blaming the session log (#1842).
       const hostService = describeMissingHostService(ctx, reason)

@@ -47,6 +47,7 @@ import { awaitBundledPresetsReady } from '../bundled-presets.js'
 import { noteBranch } from '../sessions/index.js'
 import type { ChannelActionDelegates } from './action-readiness.js'
 import { createAgentViewProjection } from './agent-view-projection.js'
+import { createAuxiliaryModels, mergeSettingsSections } from './auxiliary-models.js'
 import { createBackgroundCurrentAction } from './background-action.js'
 import { dshChannelBinding } from './binding.js'
 import { createBindingEvents } from './binding-events.js'
@@ -76,12 +77,16 @@ import { createLiveAgentAdoption } from './session-live-adoption.js'
 import { createSessionMetadataActions } from './session-metadata.js'
 import { createSessionResumeActions } from './session-resume.js'
 import { createRewindToAction } from './session-rewind.js'
+import { createSessionContentSearch } from './session-search.js'
+import { registerWorkspaceSessionStop } from './session-stop.js'
 import { createSessionTreeReader } from './session-tree.js'
 import { webSettingsSections } from './settings-host.js'
 import { createTreeRewindAction } from './session-tree-actions.js'
 import { createSkillCatalog } from './skill-catalog.js'
-import { createSubagentProjection, type SubagentsServiceView } from './subagent-projection.js'
-import { readChildTranscriptPage } from './subagent-transcript.js'
+import { readProjections, type ProjectionRegistryLike } from '../activity-store.js'
+import type { SubagentTokenTotals } from '../../adapter/ports/channel-view.js'
+import { createSubagentProjection, subagentTokenTotalsOf, TOKEN_USAGE_PROJECTION_KEY, type SubagentsServiceView } from './subagent-projection.js'
+import { readChildLastUsage, readChildTokenTotals, readChildTranscriptPage, type ChildPersistenceSource, type ChildProjectionCacheSource, type ChildProjectionRegistrySource, type ChildTranscriptCapture } from './subagent-transcript.js'
 import { DSH_BACKEND_LABEL, type ChannelLaunchOptions } from './state.js'
 import { sessionWorkingDirectory } from '../../channel/working-directory.js'
 import { ensureUpstreamRetry } from './upstream-retry.js'
@@ -110,17 +115,44 @@ export function attachDshExtensions(
   const { workspaceService, commandTrees } = host
   const adapterRuntime = host.adapterRuntime
   const registeredSettingsSections = state.settingsSections
+  const auxiliaryModels = createAuxiliaryModels({
+    ctx,
+    settingsNamespace: state.settingsNamespace,
+    namespaces: () => state.settingsHost()?.listNamespaces() ?? [],
+    primaryRoute: () => ({ provider: state.provider, model: state.model }),
+    onChange: () => { if (owner.current()) state.emit() },
+  })
+  owner.own(() => auxiliaryModels.dispose())
   state.settingsSections = () => {
     const registered = registeredSettingsSections()
-    const claimed = new Set(registered.map(section => section.ns))
-    return [...registered, ...webSettingsSections(ctx, state.settingsHost()?.listNamespaces() ?? [])
-      .filter(section => !claimed.has(section.ns))]
+    const namespaces = state.settingsHost()?.listNamespaces() ?? []
+    return mergeSettingsSections(registered, webSettingsSections(ctx, namespaces), auxiliaryModels.sections())
   }
   const pluginBundleListeners = new Set<() => void>()
   owner.own(() => { pluginBundleListeners.clear() })
   // The DSH specialists read the binding through its DSH view (the bound
   // session is a DSH session for this whole composition).
   const binding = dshChannelBinding(core.binding)
+  // Set once the lazy loaded-context module is ready; `reset` invalidates any
+  // in-flight snapshot on `/clear` / conversation reset.
+  let resetLoadedContext: (() => void) | undefined
+  let loadedContextResetPending = false
+  let loadedContextPromise: Promise<{ refresh(): Promise<void>; reset(): void }> | undefined
+  // Assigned once `refreshLoadedContext` is built below; reset hooks can run
+  // earlier during construction, where there is no refresher to schedule yet.
+  let refreshLoadedContextReady: (() => Promise<void>) | undefined
+  const invalidateLoadedContext = (): void => {
+    if (resetLoadedContext === undefined) {
+      loadedContextResetPending = true
+      // The lazy load in flight consumes the pending reset and runs its own
+      // refresh after module creation; scheduling another would duplicate it.
+      if (loadedContextPromise !== undefined) return
+    } else {
+      resetLoadedContext()
+    }
+    if (!owner.current()) return
+    void refreshLoadedContextReady?.()
+  }
   /** The bound session's DSH escape hatch. */
   const dshNative = (): DshNative => {
     const native = binding.session.capabilities.native.dsh
@@ -148,6 +180,24 @@ export function attachDshExtensions(
   // Detached handles are a stable ledger shared with adoption actions. The
   // agent-view factory itself starts only after the full state surface exists.
   const backgroundHandles = new Map<string, AgentHandle>()
+  // Host workspace lifecycle stops (archive with stopActivity / permanent
+  // deletion) wait for held live Sessions to release their write handles;
+  // cancel and close only this process's exact targets, within the registry's
+  // release timeout. Both `{ sessionIds }` (0.4.0+) and `{ sessionId }` work.
+  owner.own(registerWorkspaceSessionStop(ctx, {
+    foreground: () => ({
+      sessionId: String(binding.agent.session.id),
+      agentId: String(binding.agent.id),
+      agent: binding.agent,
+      handle: binding.handle,
+    }),
+    backgroundHandles,
+    agentOf: sessionId => {
+      const roster = ctx.get('agents') as { get?(id: string): Agent | undefined } | undefined
+      return roster?.get?.(sessionId)
+    },
+    warn: message => (ctx as { logger?: { warn?: (message: string) => void } }).logger?.warn?.(message),
+  }))
   let backgroundCurrentAction!: () => Promise<BackgroundResult>
   let agentView!: ReturnType<typeof createAgentViewProjection>
 
@@ -160,15 +210,22 @@ export function attachDshExtensions(
     const agents = ctx.get('agents') as { get(id: string): { status?: string; session?: unknown; options?: { provider?: string; model?: string } } | undefined } | undefined
     return agents?.get(id)
   }
+  /** The binding capture/fence shared by every child read (transcript and
+   *  token history), so a swapped binding invalidates all of them alike. */
+  const captureChildBinding = (): ChildTranscriptCapture | undefined => {
+    const captured = binding.capture()
+    return { sessionId: String(captured.agent.session.id), generation: captured.generation, session: captured.session }
+  }
+  const childBindingCurrent = (capture: ChildTranscriptCapture): boolean =>
+    binding.isCurrent({ session: capture.session as never, agent: binding.agent, generation: capture.generation })
+  /** Optional host services, re-resolved per call: they mount by other plugins. */
+  const serviceOf = (name: string): unknown => (ctx as { get(name: string): unknown }).get(name)
   const childTranscript = ctx.get('sessionPersistence') === undefined ? undefined : readChildTranscriptPage.bind(null, {
-    capture: () => {
-      const captured = binding.capture()
-      return { sessionId: String(captured.agent.session.id), generation: captured.generation, session: captured.session }
-    },
-    isCurrent: capture => binding.isCurrent({ session: capture.session as never, agent: binding.agent, generation: capture.generation }),
-    subagents: () => (ctx as { get(name: string): unknown }).get('subagents') as SubagentsServiceView | undefined,
-    persistence: () => (ctx as { get(name: string): unknown }).get('sessionPersistence') as import('./subagent-transcript.js').ChildPersistenceSource | undefined,
-    sessionsStore: () => (ctx as { get(name: string): unknown }).get('sessions') as import('./subagent-transcript.js').ChildSessionsStore | undefined,
+    capture: captureChildBinding,
+    isCurrent: childBindingCurrent,
+    subagents: () => serviceOf('subagents') as SubagentsServiceView | undefined,
+    persistence: () => serviceOf('sessionPersistence') as ChildPersistenceSource | undefined,
+    sessionsStore: () => serviceOf('sessions') as import('./subagent-transcript.js').ChildSessionsStore | undefined,
     lookupChild,
     // A fresh translator per call, like backend/session.ts's `history()`,
     // so the live translator's frame fence and open-call ledger stay
@@ -182,6 +239,70 @@ export function attachDshExtensions(
     }),
     ownerSignal: owner.signal,
   })
+  // Token readings come from the host meter's `tokenUsage` projection: the
+  // live value from its change feed (plus a bind/start snapshot), history from
+  // the persisted projection cache and the child log's bounded tail. All four
+  // paths are optional services: without them the surfaces show `—`.
+  /** The host `tokenUsage` whole value for one live child Session: the
+   *  bind/start baseline the change feed cannot replay. */
+  const tokenTotalsOf = (session: unknown): SubagentTokenTotals | undefined => {
+    const registry = serviceOf('sessionProjections') as ProjectionRegistryLike | undefined
+    if (registry === undefined) return undefined
+    try {
+      return subagentTokenTotalsOf(readProjections(registry, session, [TOKEN_USAGE_PROJECTION_KEY])[TOKEN_USAGE_PROJECTION_KEY])
+    } catch { return undefined }
+  }
+  /** The after-drive change feed for the same unit, mapped to display totals.
+   *  The registry is host-wide; the projection routes each delivery to the
+   *  reducer that owns the named child session, so nothing leaks across. */
+  const watchTokenUsage = (listener: (session: unknown, totals: SubagentTokenTotals) => void): (() => void) => {
+    const offs = new Set<() => void>()
+    const onChange = (session: { readonly id: unknown }, key: string, value: unknown): void => {
+      if (key !== TOKEN_USAGE_PROJECTION_KEY) return
+      const totals = subagentTokenTotalsOf(value)
+      if (totals !== undefined) listener(session, totals)
+    }
+    const attach = (registry: ProjectionRegistryLike | undefined): void => {
+      if (registry === undefined) return
+      try { offs.add(registry.onChanged(onChange)) } catch { /* optional service */ }
+    }
+    attach(serviceOf('sessionProjections') as ProjectionRegistryLike | undefined)
+    // A stand-in context with no injection seam keeps the feed absent
+    // instead of failing the whole assembly.
+    if (offs.size === 0 && typeof (ctx as { inject?: unknown }).inject === 'function') {
+      // The meter unit mounts by another plugin: subscribe through the
+      // injected fiber so a late registry is picked up and a re-provide
+      // cannot stack listeners.
+      ctx.inject(['sessionProjections'] as never, ((projectionCtx: Context) => {
+        // A channel swap disposes this owner first; a late injection must not
+        // re-attach a feed into the projection that teardown already retired.
+        if (!owner.current()) return
+        const registry = (projectionCtx as unknown as { sessionProjections?: ProjectionRegistryLike }).sessionProjections
+        if (registry === undefined) return
+        let off: (() => void) | undefined
+        try { off = registry.onChanged(onChange) } catch { return }
+        const release = off
+        offs.add(release)
+        projectionCtx.effect(() => () => { offs.delete(release); release() }, 'dsh-tui subagent token feed')
+      }) as never)
+    }
+    return () => {
+      for (const off of [...offs]) off()
+      offs.clear()
+    }
+  }
+  const childTokenHistory = {
+    capture: captureChildBinding,
+    isCurrent: childBindingCurrent,
+    subagents: () => serviceOf('subagents') as SubagentsServiceView | undefined,
+    persistence: () => serviceOf('sessionPersistence') as ChildPersistenceSource | undefined,
+    projectionRegistry: () => serviceOf('sessionProjections') as ChildProjectionRegistrySource | undefined,
+    projectionCache: () => serviceOf('sessionProjectionCache') as ChildProjectionCacheSource | undefined,
+    sessionsStore: () => serviceOf('sessions') as import('./subagent-transcript.js').ChildSessionsStore | undefined,
+    lookupChild,
+    ownerSignal: owner.signal,
+  }
+
   // Subagent projection owns the child store, transcript row identity and
   // stream batching. Transport subscriptions below only route scoped events.
   const subagentProjection = createSubagentProjection(() => state, {
@@ -190,10 +311,14 @@ export function attachDshExtensions(
     // The continuation service is an optional host plugin: the projection's
     // message capability (direct prompt, catalog roster) exists only when the
     // service and its methods do.
-    subagents: () => (ctx as { get(name: string): unknown }).get('subagents') as SubagentsServiceView | undefined,
+    subagents: () => serviceOf('subagents') as SubagentsServiceView | undefined,
     ownerSignal: owner.signal,
     lookupChild,
     ...(childTranscript === undefined ? {} : { readChildTranscript: childTranscript }),
+    tokenTotals: tokenTotalsOf,
+    watchTokenUsage,
+    historicalTotals: agentId => readChildTokenTotals(childTokenHistory, agentId),
+    historicalLast: agentId => readChildLastUsage(childTokenHistory, agentId),
   })
   owner.own(() => subagentProjection.dispose())
   // Job projection owns registry callbacks and transcript rows. The optional
@@ -305,6 +430,15 @@ export function attachDshExtensions(
     notify,
   })
   state.buildSessionTree = createSessionTreeReader(ctx, binding, () => state.cwd, (...args) => notify(...args), owner)
+  // Workspace-scoped session content search is a 0.4.0+ optional host service:
+  // mount the capability only when `ctx.get('sessionSearch')` reports an
+  // enabled provider; legacy hosts and non-DSH backends keep it undefined and
+  // the session manager stays on its local metadata filter.
+  const sessionContentSearch = createSessionContentSearch(ctx, owner)
+  if (sessionContentSearch.available) {
+    state.sessionContentSearchAvailable = true
+    state.searchSessions = (query, onBatch, signal) => sessionContentSearch.search(query, onBatch, signal)
+  }
   // The runtime snapshot is re-read on every Chat render while /permission is
   // open, so it is memoized: the registry roster moves only with a catalog or
   // command change (revision below), the current identity only with the log
@@ -395,6 +529,7 @@ export function attachDshExtensions(
     dropRows: () => {
       subagentProjection.dropRows()
       jobProjection.dropRows()
+      invalidateLoadedContext()
     },
     touchSession: sessionId => { touchSession(sessionId) },
     // A session log records no branch; note it so the browser can show it.
@@ -525,6 +660,9 @@ export function attachDshExtensions(
     cwd: () => state.cwd,
     provider: () => state.provider,
     model: () => state.model,
+    settingsNamespace: state.settingsNamespace,
+    settingsService: options.settingsService ?? ctx.get('settings'),
+    notify,
     emit: () => state.emit(),
     sessionTitle: () => state.sessionTitle,
     setSessionTitle: title => { state.sessionTitle = title },
@@ -536,24 +674,44 @@ export function attachDshExtensions(
   })
   // Lazy-load `loaded-context.ts` (pulls dsh-agent-instructions & dsh-system-prompt)
   // and reuse skillCatalog's shared snapshot so startup never runs a 3rd scan.
-  let loadedContextPromise: Promise<{ refresh(): Promise<void> }> | undefined
   const refreshLoadedContext = (): Promise<void> => {
     if (!owner.current()) return Promise.resolve()
     return (loadedContextPromise ??= import('./loaded-context.js')
       .then(({ createLoadedContextRefresher }) => createLoadedContextRefresher(ctx, {
         owner,
         agent: () => binding.agent,
+        bindingGeneration: () => binding.generation,
         cwd: () => sessionWorkingDirectory(state),
         skillRegistryFor: sharedSkillRegistryFor,
         skillViewOptions,
         publish(context) { state.loadedContext = context; state.emit() },
       }))
+      .then(refresher => {
+        resetLoadedContext = refresher.reset
+        if (loadedContextResetPending) {
+          loadedContextResetPending = false
+          refresher.reset()
+        }
+        return refresher
+      })
       .catch(error => {
         loadedContextPromise = undefined
+        resetLoadedContext = undefined
+        loadedContextResetPending = false
         throw error
       }))
       .then(refresher => refresher.refresh())
   }
+  refreshLoadedContextReady = refreshLoadedContext
+  // The session-environment plugin registers a session's other folders during
+  // the first pre-step of a turn; refresh the /context snapshot after that
+  // transform so `session-environment:other-directories` appears once the
+  // host has applied it (the step's own assembly was resolved before it).
+  owner.own(ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (payload.step === 1 && payload.agent === binding.agent && owner.current()) void refreshLoadedContext()
+    return decision
+  }))
 
   // Replay the durable transcript first, then follow live events. The same
   // seed re-populates the subagent dashboard's durable discovery facts
@@ -622,6 +780,12 @@ export function attachDshExtensions(
     refreshGitBranch: () => core.refreshGitBranch(),
     notify,
   })
+  // Multi-folder workspace controls exist only where the host registry exposes
+  // writable 0.4.0+ environments; legacy hosts and non-DSH backends never
+  // install the optional ChannelUi method.
+  if (typeof workspaceService.setWorkspaceDirectories === 'function') {
+    state.setWorkspaceDirectories = workspaceActions.setWorkspaceDirectories
+  }
 
   // This is the one necessary cyclic seam: mode actions need the completed
   // state, while the state exposes their command surface. It is assigned

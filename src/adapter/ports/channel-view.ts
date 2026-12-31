@@ -320,7 +320,13 @@ export interface SubagentRow {
   durationMs?: number
   outputLines: string[]
   toolCalls: SubagentState['toolCalls']
+  /** 最近一次已结算请求的样本（tokens），不是整段会话的累计。 */
   tokens?: SubagentState['tokens']
+  /** 子会话跨全部运行的累计（宿主 tokenUsage 投影）；无数据时缺席。 */
+  cumulativeTokens?: SubagentState['cumulativeTokens']
+  /** 该行由宿主 tokenUsage 投影计量（DSH 子会话）。通用后端没有累计概念，
+   *  留空：它们的 tokens.total 才是可显示口径。 */
+  hostMetered?: boolean
   summary?: string
   stopReason?: string
   error?: string
@@ -370,7 +376,14 @@ export interface SubagentState {
   output: string[]
   outputEvents: SubagentOutputLine[]
   toolCalls: SubagentToolCall[]
+  /** 最近一次已结算请求的样本；累计见 cumulativeTokens。 */
   tokens?: SubagentTokenUsage
+  /** 子会话跨全部运行的累计 token（宿主 tokenUsage 投影）：四个互斥桶 +
+   *  合计。服务缺席、历史不可读或尚无已结算请求时缺席——显示 —，不伪造 0。 */
+  cumulativeTokens?: SubagentTokenTotals
+  /** 该子会话由宿主 tokenUsage 投影计量（DSH）；通用后端（Claude/Codex）
+   *  没有累计概念，留空。区分“累计缺席”与“本来就只有 last”。 */
+  hostMetered?: boolean
   /** The backend's own tool-count report (`usage.tool_uses`). Preferred
    *  over the locally kept records, which miss lane frames. */
   reportedToolUses?: number
@@ -424,6 +437,17 @@ export interface SubagentTokenUsage {
   context?: number
 }
 
+/** Cumulative tokens of one child session across all its runs — the host's
+ *  tokenUsage projection. The four buckets are disjoint; total is their sum.
+ *  The TUI only displays it; it never folds totals itself. */
+export interface SubagentTokenTotals {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+}
+
 /** Output-stream label of one mirrored job line; absent = plain stdout. */
 export type BackgroundJobOutputChannel = 'stdout' | 'stderr' | 'log'
 
@@ -442,6 +466,14 @@ export interface JobRow {
   id: string
   kind: string
   label: string
+  /** Human-readable summary from `JobView.description`; when present and
+   *  non-blank it titles the card, with the raw command (if any) demoted to
+   *  the expanded detail. Absent on older hosts / jobs without a description. */
+  description?: string
+  /** The full command that started the job (captured from its tool call),
+   *  shown as detail when `description` owns the summary; falls back to
+   *  `label` when absent. */
+  command?: string
   status: BackgroundJobStatus
   detail?: string
   /** Live producer progress line (`3/10`, phase name); cleared at settle. */
@@ -755,6 +787,10 @@ export interface PendingMessage {
  * aliased here so the UI port stays free of module imports).
  */
 export type SubagentTranscriptView = import('../../agent/capabilities.js').SubagentTranscriptPage
+
+/** Which historical token readings a view-triggered backfill may read. */
+export type SubagentTokenRequestScope = 'cumulative' | 'last' | 'all'
+
 export interface SubagentControl {
   interrupt(agentId: string): boolean
   /** The child's full transcript source (Claude's on-disk child lane, or
@@ -768,6 +804,14 @@ export interface SubagentControl {
    *  composer does not render. Backed by real transports only: Claude's
    *  parent-mediated relay, DSH's direct continuable prompt control plane. */
   message?: AgentMessageControl
+  /**
+   * Read the missing historical token readings for one child on demand:
+   * a dashboard card asks for cumulative totals when it mounts,
+   * the detail asks for both. Per agent and scope the projection reads at
+   * most once, a miss is final (`—`, never a retry loop), and an answer that
+   * settles after a session swap is fenced out.
+   */
+  requestTokens?(agentId: string, scope?: SubagentTokenRequestScope): void
 }
 
 // ── agent-team message domain ───────────────────────────────────────────
@@ -898,6 +942,12 @@ export interface BackgroundJobState {
   id: string
   kind: string
   label: string
+  /** Human-readable summary (`JobView.description`), when the producer gave
+   *  one. The UI titles the job with it; blank/missing falls back to `label`. */
+  description?: string
+  /** True while a foreground caller still awaits this job before promotion;
+   *  the job stays out of the visible background roster until detached. */
+  attached?: boolean
   /** The full command that started the job, captured from the originating
    *  tool call's args (`command`/`text`); the registry label is the friendly
    *  description. Absent when the start ack never streamed through (replay
