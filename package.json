@@ -196,6 +196,8 @@
     "verify:acp-all": "node --import tsx/esm scripts/verify-acp-backend.ts && node --import tsx/esm --test scripts/verify-host-sandbox.ts && node --import tsx/esm scripts/verify-acp-custom-registry.ts && node --import tsx/esm scripts/verify-acp-followup-queue.ts && node --import tsx/esm scripts/verify-approval-diff-panel.tsx && node --import tsx/esm scripts/verify-acp-commands-ux.tsx",
     "verify:minimal-ui-naming": "node --import tsx/esm scripts/verify-minimal-ui-naming.ts",
     "verify:package": "npm pack --dry-run --json --ignore-scripts --foreground-scripts=false | node scripts/verify-package.mjs",
+    "release:fork": "node scripts/release-fork-package.mjs",
+    "verify:fork-release": "node scripts/verify-fork-release.mjs",
     "verify:bun-package": "node scripts/verify-bun-package.mjs",
     "verify:installer-bundle": "node scripts/verify-installer-bundle.mjs",
     "verify:prompt-debug": "npm run build && node scripts/verify-prompt-debug.mjs",
