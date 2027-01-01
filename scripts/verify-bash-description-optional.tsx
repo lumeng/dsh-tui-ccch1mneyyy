@@ -1,5 +1,6 @@
 /**
- * rc.4/rc.5 bash-description-optional regression (AITOOL-28 T10).
+ * rc.4/rc.5 and DSH 0.4.0-rc.2 bash-description-optional regression
+ * (AITOOL-28 T10).
  *
  * Two layers:
  *  1. Upstream `presentCall` shapes from the real `dsh-tool-bash` composition
@@ -7,9 +8,10 @@
  *     a description-less foreground call is a terminal card with cwd and no
  *     usable description, a description-less background call is a generic
  *     card, an empty/whitespace description is rejected at execution, and a
- *     supplied description is kept. Run once per host line — rc.4 (omission
- *     is intentional) and rc.3 (no regression). Skips when no host CLI is
- *     resolvable (CI has none; set DSH_TUI_CONTRACT_DSH to a package dir).
+ *     supplied description is kept. Run once per host line — rc.2 and
+ *     rc.4/rc.5 (omission is intentional) and rc.3 (no regression). Skips
+ *     when no host CLI is resolvable (CI has none; set DSH_TUI_CONTRACT_DSH
+ *     to a package dir).
  *  2. The TUI's real card renderer (`AssistantToolUseMessage`) renders
  *     description-less views: command title and cwd show, and no `undefined`
  *     leaks into the frame. The component's `ToolCallView` type already marks
@@ -79,14 +81,14 @@ if (!('packageDir' in located) || located.packageDir === undefined) {
   const bash = ctx.tools.get('bash')!
   const exec = { signal: new AbortController().signal }
 
-  if (hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5') {
+  if (hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5' || hostVersion === '0.4.0-rc.2') {
     const view = bash.presentCall?.({ command: 'ls', workdir: '/tmp' })
     check('description-less one-shot bash: terminal card, command and cwd, no usable description',
       view?.card === 'terminal' && view.title === 'ls' && view.cwd === '/tmp' && view.description === undefined, view)
     const background = bash.presentCall?.({ command: 'ls', run_in_background: true })
     check('description-less background bash: generic card with the command',
       background?.card === 'generic' && background.title === 'ls' && background.kind === 'execute' && background.rawInput === 'ls', background)
-    check('rc.4 background card omits content entirely', background?.content === undefined, background?.content)
+    check('rc.4/rc.5/rc.2 background card omits content entirely', background?.content === undefined, background?.content)
   } else {
     const foreground = bash.presentCall?.({ command: 'ls', workdir: '/tmp' })
     const background = bash.presentCall?.({ command: 'ls', run_in_background: true })
@@ -109,9 +111,9 @@ if (!('packageDir' in located) || located.packageDir === undefined) {
       rejected !== undefined && (rejected as { code?: string }).code === 'INVALID_ARGS'
         && String(rejected).includes('invalid description: expected a non-empty string'), String(rejected))
   }
-  if (hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5') {
+  if (hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5' || hostVersion === '0.4.0-rc.2') {
     const result = await bash.execute({ command: 'printf ok' }, exec)
-    check('description-less execution is accepted (rc.4 backport, rc.5 keeps it)',
+    check('description-less execution is accepted (rc.4 backport, rc.5 and rc.2 keep it)',
       result.kind === 'foreground' && result.exitCode === 0 && result.stdout.text === 'ok', result)
   }
   } catch (error) {
