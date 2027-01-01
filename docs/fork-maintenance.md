@@ -12,7 +12,7 @@
 | --- | --- |
 | `main` | 仅镜像 `ccch1mneyyy/dsh-TUI` 的 `main`。不得提交 fork 专属改动、merge commit 或规划忽略提交；日常更新只允许 fast-forward。 |
 | `lumeng/main-fork` | 永久 fork 集成与开发分支，承载 effort 功能、移植的 AITOOL-28 修复、发布脚本和维护文档。dev 构建来自其移动的 HEAD；已发布历史不得 rebase 或强推。 |
-| `lumeng/release/<version>` | 从 `lumeng/main-fork` 的指定提交切出的发布分支（例如 `lumeng/release/0.22.2`）。发布 tarball 从这些分支构建，而不是从移动的集成分支 HEAD 构建。 |
+| `lumeng/release/<version>` | 从 `lumeng/main-fork` 的指定提交切出的发布分支（例如 `lumeng/release/0.1.0`）。发布 tarball 从这些分支构建，而不是从移动的集成分支 HEAD 构建。 |
 | `fix/*`、`feat/*` | 短寿命上游 PR 分支。保留其 PR 证据，不作为长期 fork 集成分支。 |
 | `feature/launch-scoped-effort` | 已包含于 `lumeng/main-fork` 的集成分支记录，保留而不删除。 |
 | `feature/AITOOL-28_dsh-tui-ccch1mneyyy_compatibility_dsh-v0.3.0-rc.4` | 旧兼容线，保持独立且未合并。其修复经移植进入 `lumeng/main-fork`，不得把旧分支直接合并进来。 |
@@ -72,15 +72,15 @@ git worktree add .agents/worktrees/<worktree-name> -b <branch> <start-point>
 dependencies 必须已经存在；脚本不会替源 checkout 编译或清理它们。
 
 ```sh
-# tui-lumeng 的发布产物，来自 lumeng/release/0.22.2
+# tui-lumeng 的发布产物，来自 lumeng/release/0.1.0
 npm run release:fork
-shasum -a 256 dist/lumeng-dsh-tui-lumeng-0.22.2.tgz
+shasum -a 256 dist/lumeng-dsh-tui-lumeng-0.1.0.tgz
 
 # tui-lumeng-dev 的 dev 产物，来自移动的 lumeng/main-fork HEAD
 npm run release:fork
 mkdir -p dist-dev
-cp dist/lumeng-dsh-tui-lumeng-0.22.2.tgz \
-  dist-dev/lumeng-dsh-tui-lumeng-0.22.2-dev.95069108.tgz
+cp dist/lumeng-dsh-tui-lumeng-0.1.0.tgz \
+  dist-dev/lumeng-dsh-tui-lumeng-0.1.0-dev.<shortsha>.tgz
 
 # 验证发布产物
 npm run verify:fork-release
@@ -89,8 +89,8 @@ npm run verify:fork-release
 发布脚本使用 `git archive HEAD` 取得 tracked source，因此提交后的脚本和
 manifest 才会进入构建。它在临时目录中复制正常 `lib/` 和 bundled
 dependencies，只重写 staging 中的包身份，然后打包为
-`dist/lumeng-dsh-tui-lumeng-<version>.tgz`。当前源版本为 `0.22.2`，版本号
-跟随源 `package.json`。
+`dist/lumeng-dsh-tui-lumeng-<version>.tgz`。当前源版本为 `0.1.0`，独立于上游
+release；版本号跟随源 `package.json`。
 
 - 源 manifest 始终是 `@deepseek-harness-tui/dsh-tui`；包内 manifest 才是
   `@lumeng/dsh-tui-lumeng`。
@@ -128,7 +128,7 @@ profile/plugin 工作流创建，并用 DSH composition 和 launcher dry-run 验
 
   ```sh
   git push origin-github lumeng/main-fork:lumeng/main-fork
-  git push origin-github lumeng/release/0.22.2:lumeng/release/0.22.2
+  git push origin-github lumeng/release/0.1.0:lumeng/release/0.1.0
   ```
 
 - 镜像保留旧 fork `main` 历史时，把严格上游 `main` 做非 fast-forward 推送会被拒绝。记录该结果，不得以强推消除它；因此远程镜像的 `main` 不被承诺为严格上游镜像。

@@ -12,7 +12,7 @@ This guide defines the branch model, upstream synchronization, release packaging
 | --- | --- |
 | `main` | Mirrors only `ccch1mneyyy/dsh-TUI` `main`. It must not contain fork-only changes, merge commits, or planning-ignore commits; routine updates are fast-forward-only. |
 | `lumeng/main-fork` | Permanent fork integration and development branch for the effort feature, ported AITOOL-28 fixes, release scripts, and maintenance documentation. Dev artifacts are built from its moving HEAD. Never rebase or force-push published history. |
-| `lumeng/release/<version>` | Release branches cut from `lumeng/main-fork` at a chosen commit (for example `lumeng/release/0.22.2`). Release artifacts are built from these branches, not from the moving integration HEAD. |
+| `lumeng/release/<version>` | Release branches cut from `lumeng/main-fork` at a chosen commit (for example `lumeng/release/0.1.0`). Release artifacts are built from these branches, not from the moving integration HEAD. |
 | `fix/*`, `feat/*` | Short-lived upstream-PR branches. Retain their PR evidence rather than treating them as long-term fork integration branches. |
 | `feature/launch-scoped-effort` | Integration-branch record already contained in `lumeng/main-fork`; retain it without deletion. |
 | `feature/AITOOL-28_dsh-tui-ccch1mneyyy_compatibility_dsh-v0.3.0-rc.4` | Historical compatibility line, kept separate and unmerged. Its fixes were ported into `lumeng/main-fork`; do not merge the old branch directly. |
@@ -73,15 +73,15 @@ bundled dependencies under `node_modules` must already exist; the script does
 not compile or clean them in the source checkout.
 
 ```sh
-# Release artifact for tui-lumeng, from lumeng/release/0.22.2
+# Release artifact for tui-lumeng, from lumeng/release/0.1.0
 npm run release:fork
-shasum -a 256 dist/lumeng-dsh-tui-lumeng-0.22.2.tgz
+shasum -a 256 dist/lumeng-dsh-tui-lumeng-0.1.0.tgz
 
 # Dev artifact for tui-lumeng-dev, from the moving lumeng/main-fork HEAD
 npm run release:fork
 mkdir -p dist-dev
-cp dist/lumeng-dsh-tui-lumeng-0.22.2.tgz \
-  dist-dev/lumeng-dsh-tui-lumeng-0.22.2-dev.95069108.tgz
+cp dist/lumeng-dsh-tui-lumeng-0.1.0.tgz \
+  dist-dev/lumeng-dsh-tui-lumeng-0.1.0-dev.<shortsha>.tgz
 
 # Verify the release artifact
 npm run verify:fork-release
@@ -91,7 +91,8 @@ The release script obtains tracked source with `git archive HEAD`, so committed
 scripts and manifests are what enter the build. It copies normal `lib/` and
 bundled dependencies into temporary staging, rewrites package identity only
 there, and packs `dist/lumeng-dsh-tui-lumeng-<version>.tgz`. The current source
-version is `0.22.2`; the filename follows the source `package.json`.
+version is `0.1.0`, independent of upstream releases; the filename follows the
+source `package.json`.
 
 - The source manifest remains `@deepseek-harness-tui/dsh-tui`; only the
   packaged manifest becomes `@lumeng/dsh-tui-lumeng`.
@@ -136,7 +137,7 @@ retired backup to a new identity.
 
   ```sh
   git push origin-github lumeng/main-fork:lumeng/main-fork
-  git push origin-github lumeng/release/0.22.2:lumeng/release/0.22.2
+  git push origin-github lumeng/release/0.1.0:lumeng/release/0.1.0
   ```
 
 - When a mirror retains old fork `main` history, pushing strict upstream `main` is rejected as non-fast-forward. Record that result instead of forcing it; remote mirror `main` branches are therefore not promised to be strict upstream mirrors.
